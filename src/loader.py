@@ -9,7 +9,8 @@ preload_cuda_libs()
 
 from faster_whisper import WhisperModel, BatchedInferencePipeline
 
-log = logging
+log = logging.basicConfig
+
 url = "https://www.youtube.com/watch?v=CqMoQ6F_Vmo"
 
 the_channel = "https://www.youtube.com/@IXBTGames"
@@ -34,7 +35,7 @@ with yt_dlp.YoutubeDL(options) as ydl:
 mp3_path = ydl.prepare_filename("crap").rsplit(".", 1)[0] + ".mp3"
 
 model = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
-segments, info = model.transcribe(mp3_path, language=None)
+segments, info = model.transcribe(mp3_path, language="ru")
 
 batched_model = BatchedInferencePipeline(model=model)
 
