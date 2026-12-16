@@ -29,10 +29,9 @@ options = {
 
 
 with yt_dlp.YoutubeDL(options) as ydl:
-    # info = ydl.extract_info(url, download=False)
-    ydl.download([url])
+    info = ydl.extract_info(url, download=True)
 
-mp3_path = ydl.prepare_filename("crap").rsplit(".", 1)[0] + ".mp3"
+mp3_path = ydl.prepare_filename(info).rsplit(".", 1)[0] + ".mp3"
 
 model = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
 segments, info = model.transcribe(mp3_path, language="ru")
