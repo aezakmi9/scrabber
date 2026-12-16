@@ -42,6 +42,7 @@ segments, info = batched_model.transcribe(
     mp3_path,
     batch_size=16,
     language=None,
+    log_progress=True
 )
 
 
