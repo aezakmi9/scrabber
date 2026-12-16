@@ -1,0 +1,12 @@
+[settings]
+model = "large-v3-turbo"
+data_dir="data"
+
+
+[[channel]]
+name = "iXBT Games"
+url = "https://www.youtube.com/@IXBTGames"
+lang = "ru"
+include = ["обзор", "GTA"]      # title keywords → auto-select
+exclude = ["#shorts", "стрим"]
+min_minutes = 3

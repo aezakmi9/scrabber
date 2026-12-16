@@ -21,3 +21,6 @@ options = {
 
 with yt_dlp.YoutubeDL(options) as ydl:
     ydl.download([url])
+    inf = ydl.extract_info(the_channel,download=False)
+
+print(inf)
