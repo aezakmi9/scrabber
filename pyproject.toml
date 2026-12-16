@@ -8,3 +8,8 @@ dependencies = [
     "nvidia-cudnn-cu12==9.*",
     "yt-dlp>=2026.12.12",
 ]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.7",
+]

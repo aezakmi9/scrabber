@@ -1,5 +1,7 @@
 import yt_dlp
+import logging
 
+log = logging
 url = "https://www.youtube.com/watch?v=CqMoQ6F_Vmo"
 
 the_channel = "https://www.youtube.com/@IXBTGames"
