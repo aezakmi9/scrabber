@@ -8,6 +8,7 @@ dependencies = [
     "feedparser>=6.0.14",
     "nvidia-cublas-cu12>=12.9.3.13",
     "nvidia-cudnn-cu12==9.*",
+    "ollama>=0.6.5",
     "yt-dlp>=2026.12.12",
 ]
 
