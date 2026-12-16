@@ -1,5 +1,9 @@
 import yt_dlp
 import logging
+import feedparser
+import httpx2
+from faster_whisper import WhisperModel
+
 
 log = logging
 url = "https://www.youtube.com/watch?v=CqMoQ6F_Vmo"
@@ -20,7 +24,15 @@ options = {
 
 
 with yt_dlp.YoutubeDL(options) as ydl:
+    info = ydl.extract_info(url, download=False)
     ydl.download([url])
-    inf = ydl.extract_info(the_channel,download=False)
 
-print(inf)
+mp3_path = ydl.prepare_filename(info).rsplit(".", 1)[0] + ".mp3"
+
+model = WhisperModel("large-v3", device="cuda", compute_type="float16")
+segments, info = model.transcribe(mp3_path, language=None)
+
+transcript = " ".join(s.text.strip() for s in segments)
+
+with open(mp3_path.replace(".mp3", ".txt"), "w", encoding="utf-8") as f:
+    f.write(transcript)
