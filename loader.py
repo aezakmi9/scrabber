@@ -1,6 +1,8 @@
 import yt_dlp
 
-url = "https://www.youtube.com/watch?v=VIDEO_ID"
+url = "https://www.youtube.com/watch?v=CqMoQ6F_Vmo"
+
+the_channel = "https://www.youtube.com/@IXBTGames"
 
 options = {
     "format": "bestaudio/best",
@@ -13,6 +15,7 @@ options = {
         }
     ]
 }
+
 
 with yt_dlp.YoutubeDL(options) as ydl:
     ydl.download([url])
