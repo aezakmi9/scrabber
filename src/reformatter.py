@@ -19,7 +19,7 @@ from ollama import chat
 log = logging.getLogger(__name__)
 
 MODEL = "qwen3:8b-16k"
-MAX_CHARS = 30000          # ~7–8k tokens; safe inside num_ctx=16384
+MAX_CHARS = 15000          # ~7–8k tokens; safe inside num_ctx=16384
 TAIL_WORDS = 200           # previous-section context carried between chunks
 NUM_CTX = 16384
 TEMPERATURE = 0.2
