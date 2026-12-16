@@ -1,0 +1,7 @@
+[project]
+name = "scrabber"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "yt-dlp>=2026.12.12",
+]
