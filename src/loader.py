@@ -10,7 +10,7 @@ preload_cuda_libs()
 
 from faster_whisper import WhisperModel, BatchedInferencePipeline
 
-log = logging.basicConfig
+log = logging.getLogger(__name__)
 
 url = "https://www.youtube.com/watch?v=CqMoQ6F_Vmo"
 
