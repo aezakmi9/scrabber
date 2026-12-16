@@ -7,8 +7,7 @@ from c import preload_cuda_libs
 
 preload_cuda_libs()
 
-from faster_whisper import WhisperModel
-
+from faster_whisper import WhisperModel, BatchedInferencePipeline
 
 log = logging
 url = "https://www.youtube.com/watch?v=CqMoQ6F_Vmo"
@@ -36,6 +35,15 @@ mp3_path = ydl.prepare_filename("crap").rsplit(".", 1)[0] + ".mp3"
 
 model = WhisperModel("large-v3", device="cuda", compute_type="float16")
 segments, info = model.transcribe(mp3_path, language=None)
+
+batched_model = BatchedInferencePipeline(model=model)
+
+segments, info = batched_model.transcribe(
+    mp3_path,
+    batch_size=16,
+    language=None,
+)
+
 
 transcript = " ".join(s.text.strip() for s in segments)
 
