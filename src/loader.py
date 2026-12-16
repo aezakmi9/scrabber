@@ -4,6 +4,7 @@ import feedparser
 import httpx2
 
 from c import preload_cuda_libs
+from reformatter import reformat_transcript
 
 preload_cuda_libs()
 
@@ -51,3 +52,7 @@ transcript = " ".join(s.text.strip() for s in segments)
 
 with open(mp3_path.replace(".mp3", ".txt"), "w", encoding="utf-8") as f:
     f.write(transcript)
+
+article = reformat_transcript(transcript)
+with open(mp3_path.replace(".mp3", ".article.txt"), "w", encoding="utf-8") as f:
+    f.write(article)
