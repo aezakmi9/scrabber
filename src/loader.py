@@ -35,14 +35,12 @@ with yt_dlp.YoutubeDL(options) as ydl:
 mp3_path = ydl.prepare_filename(info).rsplit(".", 1)[0] + ".mp3"
 
 model = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
-segments, info = model.transcribe(mp3_path, language="ru")
-
 batched_model = BatchedInferencePipeline(model=model)
 
 segments, info = batched_model.transcribe(
     mp3_path,
     batch_size=16,
-    language=None,
+    language="ru",
     log_progress=True,
     vad_filter=True
 )
