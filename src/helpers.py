@@ -6,7 +6,7 @@ def upsert_channel(conn, info):
         VALUES (?, ?, ?, ?, ?, datetime('now'))
         ON CONFLICT(channel_id) DO UPDATE SET
             name         = excluded.name,
-            followers    = excluded.followers,
+            followers    = COALESCE(excluded.followers, followers),
             verified     = excluded.verified,
             last_checked = datetime('now')
         """,
@@ -25,7 +25,10 @@ def upsert_video(conn, info):
         """
         INSERT INTO videos (video_id, channel_id, title, url, upload_date, duration)
         VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT(video_id) DO NOTHING
+        ON CONFLICT(video_id) DO UPDATE SET
+            title       = excluded.title,
+            upload_date = COALESCE(upload_date, excluded.upload_date),
+            duration    = COALESCE(duration, excluded.duration)
         """,
         (
             info.get("id"),
@@ -44,6 +47,13 @@ def get_pending_videos(conn, channel_id=None):
         q += " AND channel_id = ?"
         params = (channel_id,)
     return conn.execute(q, params).fetchall()
+
+def get_channel_videos(conn, channel_id):
+    """All known videos of a channel, newest first."""
+    return conn.execute(
+        "SELECT * FROM videos WHERE channel_id = ? ORDER BY upload_date DESC, rowid",
+        (channel_id,),
+    ).fetchall()
 
 def mark_status(conn, video_id, status):
     conn.execute("UPDATE videos SET status = ? WHERE video_id = ?", (status, video_id))

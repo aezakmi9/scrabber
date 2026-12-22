@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 # Fixed location, whatever directory the script is started from.
@@ -32,12 +33,18 @@ CREATE TABLE IF NOT EXISTS transcripts (
 );
 """
 
+@contextmanager
 def get_conn():
+    """Commit when the block succeeds, roll back when it fails, always close."""
     conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 def init_db():
     with get_conn() as conn:

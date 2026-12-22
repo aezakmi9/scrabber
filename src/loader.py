@@ -148,18 +148,37 @@ def process_video(url: str, redo_article: bool = False) -> Path:
     return article_path
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="YouTube video -> article")
-    parser.add_argument("url")
-    parser.add_argument("--redo-article", action="store_true")
-    args = parser.parse_args()
+def process_queue(videos: list[dict]) -> None:
+    """Process several videos. One failure does not stop the others."""
+    failed = []
+    for number, video in enumerate(videos, 1):
+        log.info("=== Video %d/%d: %s", number, len(videos), video["title"])
+        try:
+            log.info("Article: %s", process_video(video["url"]))
+        except Exception:
+            log.exception("Failed: %s", video["title"])
+            failed.append(video["title"])
 
+    log.info("Finished: %d done, %d failed", len(videos) - len(failed), len(failed))
+    for title in failed:
+        log.info("  failed: %s", title)
+
+
+def setup_logging() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     for noisy in ("httpx", "httpx2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="YouTube video -> article")
+    parser.add_argument("url")
+    parser.add_argument("--redo-article", action="store_true")
+    args = parser.parse_args()
+
+    setup_logging()
     path = process_video(args.url, args.redo_article)
     log.info("Article: %s", path)
 

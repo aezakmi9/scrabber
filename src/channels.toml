@@ -8,6 +8,6 @@ article_model = "gemma4:e4b"
 name = "iXBT Games"
 url = "https://www.youtube.com/@IXBTGames"
 lang = "ru"
-include = ["обзор", "GTA"]      # title keywords → auto-select
+include = ["обзор", "GTA"]      # title keywords → marked with ★ in the list
 exclude = ["#shorts", "стрим"]
 min_minutes = 3
