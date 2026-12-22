@@ -1,6 +1,9 @@
 [project]
 name = "scrabber"
 version = "0.1.0"
+description = "Turn YouTube videos into articles, locally"
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
     "av<19",
@@ -15,5 +18,10 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
