@@ -33,16 +33,16 @@ def load_config() -> dict:
         return tomllib.load(f)
 
 
-def channel_language(config: dict, info: dict) -> str | None:
-    """Language from channels.toml, or None to let Whisper detect it."""
+def find_channel(config: dict, info: dict) -> dict:
+    """The video's channel from channels.toml, or {} if it is not there."""
     urls = {
         (info.get(key) or "").lower().rstrip("/")
         for key in ("uploader_url", "channel_url")
     }
     for channel in config.get("channel", []):
         if channel["url"].lower().rstrip("/") in urls:
-            return channel.get("lang")
-    return None
+            return channel
+    return {}
 
 
 def fetch_info(url: str) -> dict:
@@ -50,7 +50,17 @@ def fetch_info(url: str) -> dict:
         return ydl.extract_info(url, download=False)
 
 
-def download_audio(url: str, data_dir: Path) -> Path:
+def sponsorblock_steps(categories: list[str]) -> list[dict]:
+    """yt-dlp steps that cut the given SponsorBlock categories out of the audio."""
+    if not categories:
+        return []
+    return [
+        {"key": "SponsorBlock", "categories": categories, "when": "after_filter"},
+        {"key": "ModifyChapters", "remove_sponsor_segments": categories},
+    ]
+
+
+def download_audio(url: str, data_dir: Path, remove_segments: list[str]) -> Path:
     # No MP3 step: Whisper resamples the audio itself.
     options = {
         "format": "bestaudio/best",
@@ -59,19 +69,28 @@ def download_audio(url: str, data_dir: Path) -> Path:
     }
     # YouTube answers 403 at random. Asking again gives a fresh download link.
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        # An ad in the text is better than no text: if SponsorBlock is down,
+        # the last attempt works without it.
+        last = attempt == DOWNLOAD_ATTEMPTS
+        steps = sponsorblock_steps([] if last else remove_segments)
         try:
-            with yt_dlp.YoutubeDL(options) as ydl:
+            with yt_dlp.YoutubeDL(options | {"postprocessors": steps}) as ydl:
                 info = ydl.extract_info(url, download=True)
             return Path(info["requested_downloads"][0]["filepath"])
         except yt_dlp.utils.DownloadError:
-            if attempt == DOWNLOAD_ATTEMPTS:
+            if last:
                 raise
             log.warning("Download attempt %d failed, trying again", attempt)
             time.sleep(5 * attempt)
 
 
-def transcribe(audio: Path, model_name: str, language: str | None) -> tuple[str, str]:
-    """Return (text, language). Whisper's GPU memory is free again afterwards."""
+def transcribe(
+    audio: Path, model_name: str, language: str | None, names: list[str]
+) -> tuple[str, str]:
+    """Return (text, language). Whisper's GPU memory is free again afterwards.
+
+    language=None lets Whisper detect it. names are words it should expect.
+    """
     preload_cuda_libs()
     # Must come after the preload, and is slow, so it is not imported at the top.
     from faster_whisper import BatchedInferencePipeline, WhisperModel
@@ -83,6 +102,7 @@ def transcribe(audio: Path, model_name: str, language: str | None) -> tuple[str,
             str(audio),
             batch_size=16,
             language=language,
+            hotwords=", ".join(names) or None,
             log_progress=True,
             vad_filter=True,
         )
@@ -106,6 +126,8 @@ def process_video(url: str, redo_article: bool = False) -> Path:
     init_db()
     info = fetch_info(url)
     video_id = info["id"]
+    channel = find_channel(config, info)
+    names = channel.get("names", [])
     with get_conn() as conn:
         upsert_channel(conn, info)
         upsert_video(conn, info)
@@ -118,9 +140,11 @@ def process_video(url: str, redo_article: bool = False) -> Path:
             log.info("Transcript exists, skipping download and Whisper")
             transcript = transcript_path.read_text(encoding="utf-8")
         else:
-            audio = download_audio(url, data_dir)
+            audio = download_audio(
+                url, data_dir, settings.get("remove_segments", [])
+            )
             transcript, language = transcribe(
-                audio, settings["model"], channel_language(config, info)
+                audio, settings["model"], channel.get("lang"), names
             )
             with get_conn() as conn:
                 save_transcript(
@@ -136,6 +160,7 @@ def process_video(url: str, redo_article: bool = False) -> Path:
             article = reformat_transcript(
                 transcript,
                 title=info.get("title") or "",
+                names=names,
                 model=settings["article_model"],
                 cache_dir=data_dir / f"{video_id}.parts",
             )

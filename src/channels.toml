@@ -2,6 +2,9 @@
 model = "large-v3-turbo"
 data_dir = "data"
 article_model = "gemma4:e4b"
+# Cut out before transcribing, if SponsorBlock users marked them. [] = keep all.
+# Also possible: "selfpromo", "interaction", "intro", "outro", "preview"
+remove_segments = ["sponsor"]
 
 
 [[channel]]
@@ -11,3 +14,9 @@ lang = "ru"
 include = ["обзор", "GTA"]      # title keywords → marked with ★ in the list
 exclude = ["#shorts", "стрим"]
 min_minutes = 3
+# Names that Whisper often gets wrong. Keep it short: about 50 names at most.
+names = [
+    "Path of Exile 2", "PoE 2", "Diablo", "GTA 6", "Rockstar", "Ведьмак 4",
+    "KOTOR", "BioWare", "Bethesda", "Valve", "NVIDIA", "Хуанг", "MrBeast",
+    "The Game Awards",
+]

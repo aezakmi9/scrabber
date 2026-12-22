@@ -34,12 +34,13 @@ SYSTEM_PROMPT = """
 Правила:
 - Сохрани все факты и смысл. Не сокращай и не пересказывай.
 - Исправь грамматические ошибки.
-- Расшифровка сделана автоматически: исправь неверно распознанные названия, если правильное название понятно из заголовка видео или контекста.
+- Расшифровка сделана автоматически: исправь неверно распознанные названия, если правильное название понятно из заголовка видео, списка названий или контекста.
+- Список названий нужен только для исправления ошибок. Не добавляй названия, о которых в тексте не говорится.
 - Удали слова-паразиты и лишние повторы.
 - Раздели текст на абзацы.
 - Добавь подзаголовки, если необходимо, в формате "## Подзаголовок".
 - Не добавляй новые факты.
-- Не включай в ответ заголовок видео и предыдущий контекст.
+- Не включай в ответ заголовок видео, список названий и предыдущий контекст.
 - Не добавляй вступление или заключение от себя.
 - Верни только отредактированный текст.
 """
@@ -71,10 +72,12 @@ def chunk_transcript(text: str, max_chars: int = MAX_CHARS) -> list[str]:
     return chunks
 
 
-def build_prompt(chunk: str, previous_tail: str, title: str) -> str:
+def build_prompt(chunk: str, previous_tail: str, title: str, names: list[str]) -> str:
     parts = []
     if title:
         parts.append(f"Заголовок видео: {title}")
+    if names:
+        parts.append(f"Список названий: {', '.join(names)}")
     if previous_tail:
         parts.append(
             f"Предыдущий контекст (не включай его в результат):\n{previous_tail}"
@@ -127,6 +130,7 @@ def edit_chunk(chunk: str, prompt: str, model: str, label: str) -> str | None:
 def reformat_transcript(
     raw_transcript: str,
     title: str = "",
+    names: list[str] | None = None,
     model: str = MODEL,
     cache_dir: Path | None = None,
 ) -> str:
@@ -147,7 +151,7 @@ def reformat_transcript(
         for index, chunk in enumerate(chunks):
             label = f"{index + 1}/{len(chunks)}"
             tail = " ".join(chunks[index - 1].split()[-TAIL_WORDS:]) if index else ""
-            prompt = build_prompt(chunk, tail, title)
+            prompt = build_prompt(chunk, tail, title, names or [])
 
             cached = None
             if cache_dir:
