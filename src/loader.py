@@ -127,6 +127,8 @@ def process_video(url: str, redo_article: bool = False) -> Path:
                     conn, video_id, transcript, language, settings["model"]
                 )
             write_atomic(transcript_path, transcript)
+            # Only now: if transcribing fails, a retry can reuse the audio.
+            audio.unlink(missing_ok=True)
 
         if article_path.exists() and not redo_article:
             log.info("Article exists, skipping (use --redo-article to redo it)")
