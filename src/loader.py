@@ -10,6 +10,7 @@ already exists, so a failed run can simply be started again.
 import argparse
 import gc
 import logging
+import time
 import tomllib
 from pathlib import Path
 
@@ -24,6 +25,7 @@ log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = Path(__file__).with_name("channels.toml")
+DOWNLOAD_ATTEMPTS = 4
 
 
 def load_config() -> dict:
@@ -55,9 +57,17 @@ def download_audio(url: str, data_dir: Path) -> Path:
         "outtmpl": str(data_dir / "%(id)s.%(ext)s"),
         "noplaylist": True,
     }
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=True)
-    return Path(info["requested_downloads"][0]["filepath"])
+    # YouTube answers 403 at random. Asking again gives a fresh download link.
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                info = ydl.extract_info(url, download=True)
+            return Path(info["requested_downloads"][0]["filepath"])
+        except yt_dlp.utils.DownloadError:
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise
+            log.warning("Download attempt %d failed, trying again", attempt)
+            time.sleep(5 * attempt)
 
 
 def transcribe(audio: Path, model_name: str, language: str | None) -> tuple[str, str]:
@@ -147,7 +157,8 @@ def main() -> None:
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    logging.getLogger("httpx").setLevel(logging.WARNING)
+    for noisy in ("httpx", "httpx2"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
     path = process_video(args.url, args.redo_article)
     log.info("Article: %s", path)
