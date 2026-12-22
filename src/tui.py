@@ -157,7 +157,7 @@ class QueueScreen(ModalScreen[None]):
     QueueScreen { background: $background; }
     QueueScreen DataTable { height: 1fr; }
     #stage { padding: 1 1 0 1; }
-    #bar { padding: 0 1 1 1; width: 100%; }
+    #bar { margin: 0 1 1 1; width: 100%; height: 1; }
     #bar Bar { width: 1fr; }
     """
     BINDINGS = [
@@ -188,7 +188,7 @@ class QueueScreen(ModalScreen[None]):
         yield Header()
         yield DataTable(cursor_type="row", zebra_stripes=True)
         yield Static("Starting…", id="stage")
-        yield ProgressBar(id="bar", total=None)
+        yield ProgressBar(id="bar", total=None, show_eta=False)
         yield Footer()
 
     def on_mount(self) -> None:

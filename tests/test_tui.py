@@ -105,6 +105,9 @@ def test_stop_or_quit_while_working(picker, monkeypatch, key):
             await app.workers.wait_for_complete()
             await pilot.press("space", "t")
             await pilot.pause(0.1)
+            bar = app.screen.query_one(tui.ProgressBar)
+            assert bar.percentage == 0.5
+            assert bar.query_one("#bar").size.height == 1  # really visible
             await pilot.press("escape")  # only works when finished
             assert isinstance(app.screen, tui.QueueScreen)
             await pilot.press(key)

@@ -17,6 +17,7 @@ language model. There are no API keys, and your transcripts stay on your machine
 - **Whole articles, not summaries:** filler words go, headings and paragraphs are added, the content stays
 - **Sponsor segments removed** before transcription, where [SponsorBlock](https://sponsor.ajay.app) has them marked
 - **Name dictionary** per channel, for names that speech recognition gets wrong
+- **Live progress** for every video, with a key to stop
 - **Safe to interrupt:** finished steps are saved, and the next run continues from there
 
 On a laptop with an NVIDIA RTX A2000 (8 GB), an 87-minute video took about 7.5
@@ -53,17 +54,18 @@ uv run src/loader.py "URL" --redo-article  # write the article again
 ```
 
 Results are saved in `data/`: `<video id>.txt` is the transcript and
-`<video id>.article.md` is the article.
+`<video id>.article.md` is the article. Details of a failure are in `scrabber.log`.
 
 | Key | Action |
 |---|---|
 | `Space` / `Enter` | Choose a video |
-| `t` | Transcribe the chosen videos |
+| `t` | Transcribe the chosen videos and show the progress |
 | `/` | Search in titles, `Esc` to go back |
 | `a` | Search YouTube for a channel and add it |
 | `m` | Load older videos |
 | `h` | Show or hide filtered videos |
 | `c` / `r` / `q` | Clear the choice / refresh / quit |
+| `s` | Stop, while videos are processed. They continue from there next time |
 
 ## Configure
 
