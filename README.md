@@ -13,6 +13,7 @@ language model. There are no API keys, and your transcripts stay on your machine
 ## Features
 
 - **Choose from a list:** browse, search and tick videos in a terminal interface
+- **Find channels** by name, @handle or link, without leaving the terminal
 - **Whole articles, not summaries:** filler words go, headings and paragraphs are added, the content stays
 - **Sponsor segments removed** before transcription, where [SponsorBlock](https://sponsor.ajay.app) has them marked
 - **Name dictionary** per channel, for names that speech recognition gets wrong
@@ -59,13 +60,14 @@ Results are saved in `data/`: `<video id>.txt` is the transcript and
 | `Space` / `Enter` | Choose a video |
 | `t` | Transcribe the chosen videos |
 | `/` | Search in titles, `Esc` to go back |
+| `a` | Search YouTube for a channel and add it |
 | `m` | Load older videos |
 | `h` | Show or hide filtered videos |
 | `c` / `r` / `q` | Clear the choice / refresh / quit |
 
 ## Configure
 
-Edit `src/channels.toml`:
+Press `a` to add a channel, or edit `src/channels.toml` for all settings:
 
 ```toml
 [settings]

@@ -16,7 +16,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Static, Tab, Tabs
 
 from db import get_conn, init_db
 from discover import (
-    guess_language,
+    add_original_details,
     is_hidden,
     is_starred,
     refresh_channel,
@@ -124,7 +124,12 @@ class ChannelSearch(ModalScreen[dict | None]):
     @on(DataTable.RowSelected)
     def picked(self, event: DataTable.RowSelected) -> None:
         event.stop()
-        self.dismiss(self.results[event.cursor_row])
+        self.finish(self.results[event.cursor_row])
+
+    @work(exclusive=True)
+    async def finish(self, found: dict) -> None:
+        self.show_status("Adding…")
+        self.dismiss(await asyncio.to_thread(add_original_details, found))
 
 
 class VideoPicker(App[list[dict]]):
@@ -195,7 +200,7 @@ class VideoPicker(App[list[dict]]):
                 channel = add_channel(
                     found["name"],
                     found["channel_url"],
-                    guess_language(found),
+                    found["lang"],
                     found["handle"],
                 )
             except (OSError, ValueError) as e:

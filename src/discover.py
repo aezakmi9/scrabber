@@ -4,7 +4,9 @@ import logging
 import re
 from datetime import UTC, datetime
 from urllib.parse import urlencode
+from urllib.request import urlopen
 
+import feedparser
 import yt_dlp
 
 from db import get_conn
@@ -41,7 +43,8 @@ def list_videos(url: str, limit: int, lang: str | None = None) -> dict:
 def videos_url(url: str) -> str:
     """The "Videos" tab of a channel, for a link to any of its tabs."""
     tabs = "videos|featured|streams|shorts|playlists|community|posts|about"
-    return re.sub(rf"/({tabs})?/?([?#].*)?$", "", url.strip()) + "/videos"
+    url = re.split("[?#]", url.strip())[0].rstrip("/")
+    return re.sub(f"/({tabs})$", "", url) + "/videos"
 
 
 def search_channels(query: str, limit: int = 20) -> list[dict]:
@@ -70,13 +73,32 @@ def search_channels(query: str, limit: int = 20) -> list[dict]:
     ]
 
 
-def guess_language(found: dict) -> str | None:
-    """"ru" for Russian text, else None: Whisper then detects the language."""
-    text = f"{found['name']} {found['description']}".lower()
-    # The second set are letters that other Cyrillic alphabets have.
-    if re.search("[а-яё]", text) and not re.search("[іїєґўјљњћђџ]", text):
-        return "ru"
-    return None
+def guess_language(titles: list[str]) -> str | None:
+    """"ru" for mostly Russian titles, else None: Whisper detects the language."""
+    text = " ".join(titles).lower()
+    russian = len(re.findall("[а-яё]", text))
+    # Letters that Ukrainian, Belarusian, Serbian and Macedonian have.
+    other_cyrillic = len(re.findall("[іїєґўјљњћђџ]", text))
+    latin = len(re.findall("[a-z]", text))
+    return "ru" if russian > latin and other_cyrillic < russian / 100 else None
+
+
+def add_original_details(found: dict) -> dict:
+    """The search result with the channel's original name and its language.
+
+    YouTube translates names and titles in the search, but not in the RSS feed.
+    """
+    channel_id = found["channel_url"].rsplit("/", 1)[-1]
+    url = f"https://www.youtube.com/feeds/videos.xml?channel_id={channel_id}"
+    try:
+        with urlopen(url, timeout=10) as response:
+            feed = feedparser.parse(response.read())
+    except OSError:
+        return found | {"lang": None}
+    return found | {
+        "name": feed.feed.get("title") or found["name"],
+        "lang": guess_language([entry.title for entry in feed.entries]),
+    }
 
 
 def refresh_channel(channel: dict, limit: int) -> list[dict]:

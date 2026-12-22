@@ -1,4 +1,5 @@
 import asyncio
+import io
 
 import pytest
 
@@ -36,9 +37,8 @@ def test_videos_url(url):
         ("@Test", "https://www.youtube.com/@Test/videos"),
         ("https://youtube.com/@Test", "https://youtube.com/@Test/videos"),
         (
-            "две игры",
-            "https://www.youtube.com/results?search_query="
-            "%D0%B4%D0%B2%D0%B5+%D0%B8%D0%B3%D1%80%D1%8B&sp=EgIQAg%3D%3D",
+            "two games",
+            "https://www.youtube.com/results?search_query=two+games&sp=EgIQAg%3D%3D",
         ),
     ],
 )
@@ -57,12 +57,42 @@ def test_search_by_name_handle_or_link(monkeypatch, query, url):
 
 
 @pytest.mark.parametrize(
-    ("description", "language"),
-    [("Все про игры", "ru"), ("Science", None), ("Усе про ігри", None)],
+    ("titles", "language"),
+    [
+        (["Обзор GTA 6", "Самая ожидаемая игра"], "ru"),
+        (["Why does everything run on Linux?"], None),
+        (["Найкращі ігри року", "Що відомо про новинки"], None),
+        ([], None),
+    ],
 )
-def test_guess_language(description, language):
-    found = {"name": "Name", "description": description}
-    assert discover.guess_language(found) == language
+def test_guess_language(titles, language):
+    assert discover.guess_language(titles) == language
+
+
+FEED = """<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Игры</title>
+<entry><title>Новости недели</title></entry></feed>"""
+
+
+def test_original_name_and_language_come_from_the_feed(monkeypatch):
+    asked = []
+
+    def urlopen(url, timeout):
+        asked.append(url)
+        return io.BytesIO(FEED.encode())
+
+    monkeypatch.setattr(discover, "urlopen", urlopen)
+    found = discover.add_original_details(FOUND | {"name": "Games"})
+    assert asked == ["https://www.youtube.com/feeds/videos.xml?channel_id=UCgames"]
+    assert (found["name"], found["lang"]) == ("Игры", "ru")
+
+
+def test_channel_can_be_added_without_the_feed(monkeypatch):
+    def urlopen(url, timeout):
+        raise OSError("offline")
+
+    monkeypatch.setattr(discover, "urlopen", urlopen)
+    assert discover.add_original_details(FOUND) == FOUND | {"lang": None}
 
 
 def test_add_channel_keeps_the_file_and_escapes_the_name():
@@ -85,6 +115,7 @@ def add_in_tui(monkeypatch, channels, *keys):
 
     monkeypatch.setattr(tui, "refresh_channel", refresh)
     monkeypatch.setattr(tui, "search_channels", lambda query: [FOUND])
+    monkeypatch.setattr(tui, "add_original_details", lambda c: c | {"lang": "ru"})
     app = tui.VideoPicker(channels)
 
     async def scenario():
