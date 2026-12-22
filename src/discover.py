@@ -18,13 +18,11 @@ SKIP_LIVE = {"is_live", "is_upcoming"}
 SKIP_AVAILABILITY = {"subscriber_only", "premium_only", "private"}
 
 
-def refresh_channel(channel: dict, limit: int) -> list[dict]:
-    """Store the newest `limit` videos and return all known ones, newest first."""
-    url = channel["url"].rstrip("/").removesuffix("/videos") + "/videos"
+def list_videos(url: str, limit: int, lang: str | None = None) -> dict:
+    """The channel info, with its newest videos in "entries"."""
     extractor_args = {"youtubetab": {"approximate_date": [""]}}
-    if channel.get("lang"):
-        # Without this YouTube translates the titles to English.
-        extractor_args["youtube"] = {"lang": [channel["lang"]]}
+    if lang:
+        extractor_args["youtube"] = {"lang": [lang]}
     options = {
         "extract_flat": "in_playlist",
         "playlistend": limit,
@@ -34,6 +32,21 @@ def refresh_channel(channel: dict, limit: int) -> list[dict]:
     }
     with yt_dlp.YoutubeDL(options) as ydl:
         info = ydl.extract_info(url, download=False)
+    info["entries"] = list(info["entries"])
+    return info
+
+
+def refresh_channel(channel: dict, limit: int) -> list[dict]:
+    """Store the newest `limit` videos and return all known ones, newest first."""
+    url = channel["url"].rstrip("/").removesuffix("/videos") + "/videos"
+    info = list_videos(url, limit)
+    titles = {}
+    if channel.get("lang"):
+        # YouTube translates titles to English, unless asked for the language.
+        # But yt-dlp only understands English dates ("2 days ago"), so the
+        # titles need a request of their own.
+        localized = list_videos(url, limit, channel["lang"])
+        titles = {e["id"]: e["title"] for e in localized["entries"]}
 
     with get_conn() as conn:
         upsert_channel(conn, info)
@@ -50,7 +63,13 @@ def refresh_channel(channel: dict, limit: int) -> list[dict]:
                 else None
             )
             upsert_video(
-                conn, entry | {"channel_id": info["channel_id"], "upload_date": date}
+                conn,
+                entry
+                | {
+                    "title": titles.get(entry["id"], entry["title"]),
+                    "channel_id": info["channel_id"],
+                    "upload_date": date,
+                },
             )
         return [dict(row) for row in get_channel_videos(conn, info["channel_id"])]
 

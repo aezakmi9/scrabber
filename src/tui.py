@@ -83,7 +83,7 @@ class VideoPicker(App[list[dict]]):
 
     def on_mount(self) -> None:
         self.table = self.query_one(DataTable)
-        self.table.add_columns(" ", "Date", "Length", "Status", "★", "Title")
+        self.table.add_columns(" ", "Date ≈", "Length", "Status", "★", "Title")
         self.table.focus()
         for index in range(len(self.channels)):
             self.load_channel(index)
