@@ -4,6 +4,8 @@
 """
 
 import asyncio
+import threading
+from pathlib import Path
 
 from rich.text import Text
 from textual import on, work
@@ -11,8 +13,18 @@ from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.coordinate import Coordinate
+from textual.message import Message
 from textual.screen import ModalScreen
-from textual.widgets import DataTable, Footer, Header, Input, Static, Tab, Tabs
+from textual.widgets import (
+    DataTable,
+    Footer,
+    Header,
+    Input,
+    ProgressBar,
+    Static,
+    Tab,
+    Tabs,
+)
 
 from db import get_conn, init_db
 from discover import (
@@ -24,6 +36,8 @@ from discover import (
 )
 from helpers import mark_status
 from loader import (
+    ROOT,
+    Stopped,
     add_channel,
     find_channel,
     load_config,
@@ -53,6 +67,10 @@ def format_duration(seconds: int | None) -> str:
 
 def format_date(date: str | None) -> str:
     return f"{date[:4]}-{date[4:6]}-{date[6:]}" if date else "?"
+
+
+def log_path() -> Path:
+    return ROOT / load_config()["settings"]["data_dir"] / "scrabber.log"
 
 
 def format_followers(count: int | None) -> str:
@@ -132,8 +150,144 @@ class ChannelSearch(ModalScreen[dict | None]):
         self.dismiss(await asyncio.to_thread(add_original_details, found))
 
 
-class VideoPicker(App[list[dict]]):
-    """Returns the chosen videos, or None if the user quits."""
+class QueueScreen(ModalScreen[None]):
+    """Processes the videos and shows the progress."""
+
+    CSS = """
+    QueueScreen { background: $background; }
+    QueueScreen DataTable { height: 1fr; }
+    #stage { padding: 1 1 0 1; }
+    #bar { padding: 0 1 1 1; width: 100%; }
+    #bar Bar { width: 1fr; }
+    """
+    BINDINGS = [
+        Binding("s", "stop", "Stop"),
+        Binding("escape", "back", "Back to the videos"),
+        Binding("q", "quit", "Quit"),
+    ]
+
+    class Progress(Message):
+        def __init__(self, index: int, stage: str, fraction: float | None) -> None:
+            super().__init__()
+            self.index = index
+            self.stage = stage
+            self.fraction = fraction
+
+    class Finished(Message):
+        pass
+
+    def __init__(self, videos: list[dict]) -> None:
+        super().__init__()
+        self.videos = videos
+        self.stages = [""] * len(videos)
+        self.stopping = threading.Event()
+        self.finished = False
+        self.quit_when_finished = False
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield DataTable(cursor_type="row", zebra_stripes=True)
+        yield Static("Starting…", id="stage")
+        yield ProgressBar(id="bar", total=None)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.add_column("Status", key="status", width=24)
+        table.add_column("Length")
+        table.add_column("Title")
+        for index, video in enumerate(self.videos):
+            table.add_row(
+                Text("waiting", style="dim"),
+                Text(format_duration(video["duration"]), justify="right"),
+                Text(video["title"]),
+                key=str(index),
+            )
+        self.process()
+
+    def on_unmount(self) -> None:
+        # However the app is closed, the thread must not keep working.
+        self.stopping.set()
+
+    # --- in the worker thread ----------------------------------------------
+
+    @work(thread=True)
+    def process(self) -> None:
+        try:
+            process_queue(self.videos, self.report)
+        except Stopped:
+            pass
+        finally:
+            self.post_message(self.Finished())
+
+    def report(self, index: int, stage: str, fraction: float | None) -> None:
+        # The result of a finished video is still shown when stopping.
+        ended = stage == "Done" or stage.startswith("Failed")
+        if self.stopping.is_set() and not ended:
+            raise Stopped
+        self.post_message(self.Progress(index, stage, fraction))
+
+    # --- in the app --------------------------------------------------------
+
+    @on(Progress)
+    def show_progress(self, event: Progress) -> None:
+        bar = self.query_one(ProgressBar)
+        if event.stage != self.stages[event.index]:
+            self.stages[event.index] = event.stage
+            style = {"Done": "green", "Fail": "red"}.get(event.stage[:4], "yellow")
+            self.query_one(DataTable).update_cell(
+                str(event.index), "status", Text(event.stage, style=style)
+            )
+            if not self.stopping.is_set():
+                position = f"Video {event.index + 1} of {len(self.videos)}"
+                self.show_stage(f"{position}: {event.stage}")
+        if event.fraction is None:
+            bar.update(total=None)
+        else:
+            bar.update(total=100, progress=event.fraction * 100)
+
+    @on(Finished)
+    def show_result(self) -> None:
+        self.finished = True
+        if self.quit_when_finished:
+            self.app.exit()
+            return
+        done = self.stages.count("Done")
+        failed = sum(stage.startswith("Failed") for stage in self.stages)
+        text = f"Finished: {done} done, {failed} failed"
+        left = len(self.videos) - done - failed
+        if left:
+            text = f"Stopped: {done} done, {failed} failed, {left} not finished"
+        if failed:
+            text += f". Details are in {log_path()}"
+        self.show_stage(text + ". Press Esc to go back.")
+        self.query_one(ProgressBar).update(total=100, progress=100 if not left else 0)
+        self.app.bell()
+
+    def show_stage(self, text: str) -> None:
+        self.query_one("#stage", Static).update(Text(text))
+
+    def action_stop(self) -> None:
+        if not self.finished:
+            self.stopping.set()
+            self.show_stage("Stopping after the current step…")
+
+    def action_back(self) -> None:
+        if self.finished:
+            self.dismiss()
+        else:
+            self.notify("Still working. Press s to stop first.")
+
+    def action_quit(self) -> None:
+        if self.finished:
+            self.app.exit()
+        else:
+            self.quit_when_finished = True
+            self.action_stop()
+
+
+class VideoPicker(App[None]):
+    """Lists the videos of every channel."""
 
     TITLE = "scrabber"
     CSS = """
@@ -360,7 +514,14 @@ class VideoPicker(App[list[dict]]):
             self.notify("Choose at least one video with Space.", severity="warning")
             return
         self.save_choice()
-        self.exit(list(self.chosen.values()))
+        self.push_screen(QueueScreen(list(self.chosen.values())), self.queue_closed)
+
+    def queue_closed(self, _: None) -> None:
+        # Load everything again: unfinished videos are then ticked again.
+        self.chosen.clear()
+        self.videos = [[] for _ in self.channels]
+        for index in range(len(self.channels)):
+            self.load_channel(index)
 
     def save_choice(self) -> None:
         """Remember the choice, so an interrupted run can be continued."""
@@ -375,18 +536,9 @@ class VideoPicker(App[list[dict]]):
 
 def main() -> None:
     init_db()
-    videos = VideoPicker(load_config().get("channel", [])).run()
-    if not videos:
-        return
-
-    # The app is closed now, so progress is printed to the normal terminal.
-    setup_logging()
-    try:
-        process_queue(videos)
-    except KeyboardInterrupt:
-        raise SystemExit(
-            "\nStopped. Unfinished videos will be ticked when you start again."
-        ) from None
+    log_path().parent.mkdir(parents=True, exist_ok=True)
+    setup_logging(log_path())
+    VideoPicker(load_config().get("channel", [])).run()
 
 
 if __name__ == "__main__":

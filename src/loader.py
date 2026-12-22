@@ -11,8 +11,11 @@ import argparse
 import gc
 import json
 import logging
+import sys
 import time
 import tomllib
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import yt_dlp
@@ -27,6 +30,42 @@ log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = Path(__file__).with_name("channels.toml")
 DOWNLOAD_ATTEMPTS = 4
+
+# Called with the current stage and its finished part from 0 to 1, or None if
+# that is not known. It may raise Stopped to end the work.
+Progress = Callable[[str, float | None], None]
+
+
+class Stopped(BaseException):
+    """The user stopped the work.
+
+    Like KeyboardInterrupt this is not an Exception, so that it is never
+    handled as a failed video.
+    """
+
+
+def no_progress(stage: str, fraction: float | None) -> None:
+    pass
+
+
+class YtDlpLogger:
+    """Send yt-dlp's messages to the log instead of the screen."""
+
+    def debug(self, message: str) -> None:
+        # yt-dlp uses this for normal messages too.
+        if not message.startswith("[debug] "):
+            log.info(message)
+
+    info = debug
+
+    def warning(self, message: str) -> None:
+        log.warning(message)
+
+    def error(self, message: str) -> None:
+        log.error(message)
+
+
+YT_DLP_OPTIONS = {"noplaylist": True, "logger": YtDlpLogger(), "color": "no_color"}
 
 
 def load_config() -> dict:
@@ -64,7 +103,7 @@ def find_channel(config: dict, info: dict) -> dict:
 
 
 def fetch_info(url: str) -> dict:
-    with yt_dlp.YoutubeDL({"noplaylist": True}) as ydl:
+    with yt_dlp.YoutubeDL(YT_DLP_OPTIONS) as ydl:
         return ydl.extract_info(url, download=False)
 
 
@@ -78,12 +117,23 @@ def sponsorblock_steps(categories: list[str]) -> list[dict]:
     ]
 
 
-def download_audio(url: str, data_dir: Path, remove_segments: list[str]) -> Path:
+def download_audio(
+    url: str,
+    data_dir: Path,
+    remove_segments: list[str],
+    progress: Progress = no_progress,
+) -> Path:
+    def downloading(status: dict) -> None:
+        total = status.get("total_bytes") or status.get("total_bytes_estimate")
+        done = status.get("downloaded_bytes")
+        progress("Downloading", done / total if done and total else None)
+
     # No MP3 step: Whisper resamples the audio itself.
-    options = {
+    options = YT_DLP_OPTIONS | {
         "format": "bestaudio/best",
         "outtmpl": str(data_dir / "%(id)s.%(ext)s"),
-        "noplaylist": True,
+        "noprogress": True,
+        "progress_hooks": [downloading],
     }
     # YouTube answers 403 at random. Asking again gives a fresh download link.
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
@@ -103,12 +153,17 @@ def download_audio(url: str, data_dir: Path, remove_segments: list[str]) -> Path
 
 
 def transcribe(
-    audio: Path, model_name: str, language: str | None, names: list[str]
+    audio: Path,
+    model_name: str,
+    language: str | None,
+    names: list[str],
+    progress: Progress = no_progress,
 ) -> tuple[str, str]:
     """Return (text, language). Whisper's GPU memory is free again afterwards.
 
     language=None lets Whisper detect it. names are words it should expect.
     """
+    progress("Loading Whisper", None)
     preload_cuda_libs()
     # Must come after the preload, and is slow, so it is not imported at the top.
     from faster_whisper import BatchedInferencePipeline, WhisperModel
@@ -116,17 +171,20 @@ def transcribe(
     model = WhisperModel(model_name, device="cuda", compute_type="float16")
     pipeline = BatchedInferencePipeline(model=model)
     try:
+        progress("Preparing the audio", None)
         segments, result = pipeline.transcribe(
             str(audio),
             batch_size=16,
             language=language,
             hotwords=", ".join(names) or None,
-            log_progress=True,
             vad_filter=True,
         )
-        # segments is a generator: the work happens in this line.
-        text = " ".join(s.text.strip() for s in segments)
-        return text, result.language
+        # segments is a generator: the work happens in this loop.
+        texts = []
+        for segment in segments:
+            texts.append(segment.text.strip())
+            progress("Transcribing", min(segment.end / result.duration, 1))
+        return " ".join(texts), result.language
     finally:
         # The article model needs this memory. Without it, Ollama puts part
         # of the model on the CPU and becomes many times slower.
@@ -135,13 +193,16 @@ def transcribe(
         gc.collect()
 
 
-def process_video(url: str, redo_article: bool = False) -> Path:
+def process_video(
+    url: str, redo_article: bool = False, progress: Progress = no_progress
+) -> Path:
     config = load_config()
     settings = config["settings"]
     data_dir = ROOT / settings["data_dir"]
     data_dir.mkdir(parents=True, exist_ok=True)
 
     init_db()
+    progress("Reading the video page", None)
     info = fetch_info(url)
     video_id = info["id"]
     channel = find_channel(config, info)
@@ -159,10 +220,10 @@ def process_video(url: str, redo_article: bool = False) -> Path:
             transcript = transcript_path.read_text(encoding="utf-8")
         else:
             audio = download_audio(
-                url, data_dir, settings.get("remove_segments", [])
+                url, data_dir, settings.get("remove_segments", []), progress
             )
             transcript, language = transcribe(
-                audio, settings["model"], channel.get("lang"), names
+                audio, settings["model"], channel.get("lang"), names, progress
             )
             with get_conn() as conn:
                 save_transcript(
@@ -181,6 +242,7 @@ def process_video(url: str, redo_article: bool = False) -> Path:
                 names=names,
                 model=settings["article_model"],
                 cache_dir=data_dir / f"{video_id}.parts",
+                progress=partial(progress, "Writing the article"),
             )
             write_atomic(article_path, f"# {info.get('title')}\n\n{article}\n")
     except Exception:
@@ -193,28 +255,43 @@ def process_video(url: str, redo_article: bool = False) -> Path:
     return article_path
 
 
-def process_queue(videos: list[dict]) -> None:
-    """Process several videos. One failure does not stop the others."""
-    failed = []
-    for number, video in enumerate(videos, 1):
-        log.info("=== Video %d/%d: %s", number, len(videos), video["title"])
+def process_queue(
+    videos: list[dict], report: Callable[[int, str, float | None], None]
+) -> None:
+    """Process several videos. One failure does not stop the others.
+
+    report gets the video's index, its stage and the finished part of that stage.
+    The last stage of a video is "Done", or starts with "Failed".
+    """
+    for index, video in enumerate(videos):
+        log.info("=== Video %d/%d: %s", index + 1, len(videos), video["title"])
         try:
-            log.info("Article: %s", process_video(video["url"]))
-        except Exception:
+            path = process_video(video["url"], progress=partial(report, index))
+        except Exception as e:
             log.exception("Failed: %s", video["title"])
-            failed.append(video["title"])
+            report(index, f"Failed: {e}", None)
+        else:
+            log.info("Article: %s", path)
+            report(index, "Done", 1)
 
-    log.info("Finished: %d done, %d failed", len(videos) - len(failed), len(failed))
-    for title in failed:
-        log.info("  failed: %s", title)
 
-
-def setup_logging() -> None:
+def setup_logging(path: Path | None = None) -> None:
+    """Log to a file, or to the terminal without a path."""
     logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        filename=path,
+        encoding="utf-8" if path else None,
     )
     for noisy in ("httpx", "httpx2"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def print_progress(stage: str, fraction: float | None) -> None:
+    """A single line that is updated in place, for the terminal."""
+    if sys.stderr.isatty():
+        percent = "" if fraction is None else f" {fraction:.0%}"
+        print(f"\r\033[K{stage}{percent}", end="", file=sys.stderr, flush=True)
 
 
 def main() -> None:
@@ -224,7 +301,7 @@ def main() -> None:
     args = parser.parse_args()
 
     setup_logging()
-    path = process_video(args.url, args.redo_article)
+    path = process_video(args.url, args.redo_article, print_progress)
     log.info("Article: %s", path)
 
 

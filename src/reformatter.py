@@ -6,6 +6,7 @@ import re
 import shutil
 import textwrap
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 import ollama
@@ -133,11 +134,13 @@ def reformat_transcript(
     names: list[str] | None = None,
     model: str = MODEL,
     cache_dir: Path | None = None,
+    progress: Callable[[float], None] = lambda fraction: None,
 ) -> str:
     """Edit the whole transcript.
 
     With cache_dir, finished chunks are kept there until the article is
     complete, so an interrupted run continues where it stopped.
+    progress is called with the finished part, from 0 to 1, before every chunk.
     """
     chunks = chunk_transcript(raw_transcript or "")
     if not chunks:
@@ -149,6 +152,7 @@ def reformat_transcript(
     try:
         # One at a time: Ollama handles a single request at once by default.
         for index, chunk in enumerate(chunks):
+            progress(index / len(chunks))
             label = f"{index + 1}/{len(chunks)}"
             tail = " ".join(chunks[index - 1].split()[-TAIL_WORDS:]) if index else ""
             prompt = build_prompt(chunk, tail, title, names or [])
