@@ -30,6 +30,7 @@ log = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG_PATH = Path(__file__).with_name("channels.toml")
 DOWNLOAD_ATTEMPTS = 4
+GPU_WAIT_MINUTES = 15
 
 # Called with the current stage and its finished part from 0 to 1, or None if
 # that is not known. It may raise Stopped to end the work.
@@ -152,6 +153,30 @@ def download_audio(
             time.sleep(5 * attempt)
 
 
+def load_whisper(model_name: str, progress: Progress):
+    """Load Whisper, waiting while another program uses the GPU's memory."""
+    # Must come after preload_cuda_libs, and is slow, so it is not at the top.
+    from faster_whisper import WhisperModel
+
+    give_up = time.monotonic() + GPU_WAIT_MINUTES * 60
+    while True:
+        progress("Loading Whisper", None)
+        try:
+            return WhisperModel(model_name, device="cuda", compute_type="float16")
+        except RuntimeError as e:
+            if "out of memory" not in str(e):
+                raise
+            if time.monotonic() > give_up:
+                raise RuntimeError(
+                    "Not enough free GPU memory. Is another program using the GPU?"
+                ) from e
+        log.warning("Not enough free GPU memory, trying again")
+        for _ in range(10):
+            # Called every second, so that the user can stop the waiting.
+            progress("Waiting for GPU memory", None)
+            time.sleep(1)
+
+
 def transcribe(
     audio: Path,
     model_name: str,
@@ -163,12 +188,10 @@ def transcribe(
 
     language=None lets Whisper detect it. names are words it should expect.
     """
-    progress("Loading Whisper", None)
     preload_cuda_libs()
-    # Must come after the preload, and is slow, so it is not imported at the top.
-    from faster_whisper import BatchedInferencePipeline, WhisperModel
+    model = load_whisper(model_name, progress)
+    from faster_whisper import BatchedInferencePipeline
 
-    model = WhisperModel(model_name, device="cuda", compute_type="float16")
     pipeline = BatchedInferencePipeline(model=model)
     try:
         progress("Preparing the audio", None)

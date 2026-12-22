@@ -34,7 +34,7 @@ from discover import (
     refresh_channel,
     search_channels,
 )
-from helpers import mark_status
+from helpers import get_status, mark_status
 from loader import (
     ROOT,
     Stopped,
@@ -324,12 +324,15 @@ class VideoPicker(App[None]):
         )
         with Vertical():
             yield Input(placeholder="Search in titles", id="search")
-            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield DataTable(id="videos", cursor_type="row", zebra_stripes=True)
         yield Static(id="summary")
         yield Footer()
 
     def on_mount(self) -> None:
-        self.table = self.query_one(DataTable)
+        self.table = self.query_one("#videos", DataTable)
+        self.search_box = self.query_one("#search", Input)
+        self.summary = self.query_one("#summary", Static)
+        self.tabs = self.query_one(Tabs)
         self.table.add_columns(" ", "Date ≈", "Length", "Status", "★", "Title")
         self.table.focus()
         for index in range(len(self.channels)):
@@ -364,12 +367,12 @@ class VideoPicker(App[None]):
             self.channels.append(channel)
             self.limits.append(PAGE_SIZE)
             self.videos.append([])
-            self.query_one(Tabs).add_tab(Tab(Text(channel["name"]), id=f"channel-{index}"))
+            self.tabs.add_tab(Tab(Text(channel["name"]), id=f"channel-{index}"))
             self.load_channel(index)
         self.call_after_refresh(self.open_channel, index)
 
     def open_channel(self, index: int) -> None:
-        self.query_one(Tabs).active = f"channel-{index}"
+        self.tabs.active = f"channel-{index}"
         self.table.focus()
 
     # --- loading -----------------------------------------------------------
@@ -415,7 +418,7 @@ class VideoPicker(App[None]):
             return
         previous = self.video_under_cursor()
         channel = self.channels[self.current]
-        search = self.query_one("#search", Input).value.casefold()
+        search = self.search_box.value.casefold()
 
         self.table.clear()
         for video in self.videos[self.current]:
@@ -447,7 +450,7 @@ class VideoPicker(App[None]):
         text = f"{len(self.chosen)} chosen, {format_duration(total)} of video"
         if self.loading_channels:
             text += "  |  loading…"
-        self.query_one("#summary", Static).update(text)
+        self.summary.update(text)
 
     def video_under_cursor(self) -> str | None:
         if not self.table.is_valid_row_index(self.table.cursor_row):
@@ -470,7 +473,7 @@ class VideoPicker(App[None]):
     def action_leave_search(self) -> None:
         self.table.focus()
 
-    @on(DataTable.RowSelected)
+    @on(DataTable.RowSelected, "#videos")
     def action_toggle(self) -> None:
         video_id = self.video_under_cursor()
         if video_id is None:
@@ -489,7 +492,7 @@ class VideoPicker(App[None]):
         self.update_summary()
 
     def action_search(self) -> None:
-        self.query_one("#search", Input).focus()
+        self.search_box.focus()
 
     def action_more(self) -> None:
         if self.channels and self.current not in self.loading_channels:
@@ -517,11 +520,15 @@ class VideoPicker(App[None]):
         self.push_screen(QueueScreen(list(self.chosen.values())), self.queue_closed)
 
     def queue_closed(self, _: None) -> None:
-        # Load everything again: unfinished videos are then ticked again.
-        self.chosen.clear()
-        self.videos = [[] for _ in self.channels]
-        for index in range(len(self.channels)):
-            self.load_channel(index)
+        """Show the new statuses. Unfinished videos stay ticked."""
+        with get_conn() as conn:
+            for videos in self.videos:
+                for video in videos:
+                    video["status"] = get_status(conn, video["video_id"])
+                    if video["status"] not in UNFINISHED:
+                        self.chosen.pop(video["video_id"], None)
+        self.show_videos()
+        self.update_summary()
 
     def save_choice(self) -> None:
         """Remember the choice, so an interrupted run can be continued."""

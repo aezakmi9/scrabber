@@ -119,6 +119,71 @@ def test_stop_or_quit_while_working(picker, monkeypatch, key):
     assert ended.is_set()
 
 
+def test_list_is_usable_right_after_the_queue(picker, monkeypatch):
+    monkeypatch.setattr(tui, "process_queue", lambda videos, report: finish("a"))
+    app = picker()
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.press("space", "t")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            # From here on YouTube answers slowly.
+            monkeypatch.setattr(tui, "refresh_channel", lambda *args: time.sleep(1) or [])
+            await pilot.press("escape", "space", "down", "space")
+            await pilot.pause()
+            assert list(app.chosen) == ["b"]  # "a" is done, so it is locked
+
+    asyncio.run(scenario())
+
+
+def test_enter_in_the_queue_does_not_change_the_list_behind_it(picker, monkeypatch):
+    monkeypatch.setattr(tui, "process_queue", lambda videos, report: None)
+    app = picker()
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.press("space", "t")
+            await app.workers.wait_for_complete()
+            await pilot.press("enter")
+            await pilot.pause()
+            assert list(app.chosen) == ["a"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("keys", [["a"], ["space", "t"]])
+def test_videos_may_arrive_while_another_screen_is_open(picker, monkeypatch, keys):
+    monkeypatch.setattr(tui, "process_queue", lambda videos, report: None)
+    app = picker()
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            answer = threading.Event()
+            refresh = tui.refresh_channel
+
+            def slow(channel, limit):
+                answer.wait(5)
+                return refresh(channel, limit)
+
+            monkeypatch.setattr(tui, "refresh_channel", slow)
+            await pilot.press("r", *keys)
+            await pilot.pause()
+            assert len(app.screen_stack) == 2
+            answer.set()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            await pilot.press("escape")
+            await pilot.pause()
+            assert app.table.row_count == 2
+
+    asyncio.run(scenario())
+
+
 def test_quit_changes_nothing(picker):
     run(picker(), "space", "q")
     assert set(statuses().values()) == {"pending"}

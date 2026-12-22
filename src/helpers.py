@@ -55,6 +55,10 @@ def get_channel_videos(conn, channel_id):
         (channel_id,),
     ).fetchall()
 
+def get_status(conn, video_id):
+    q = "SELECT status FROM videos WHERE video_id = ?"
+    return conn.execute(q, (video_id,)).fetchone()["status"]
+
 def mark_status(conn, video_id, status):
     conn.execute("UPDATE videos SET status = ? WHERE video_id = ?", (status, video_id))
 
