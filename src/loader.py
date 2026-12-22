@@ -1,56 +1,157 @@
-import yt_dlp
+"""Turn one YouTube video into a transcript and an edited article.
+
+    uv run src/loader.py URL
+    uv run src/loader.py URL --redo-article
+
+Each stage writes a file into the data directory and is skipped when that file
+already exists, so a failed run can simply be started again.
+"""
+
+import argparse
+import gc
 import logging
-import feedparser
-import httpx2
+import tomllib
+from pathlib import Path
+
+import yt_dlp
 
 from c import preload_cuda_libs
-from reformatter import reformat_transcript
-
-preload_cuda_libs()
-
-from faster_whisper import WhisperModel, BatchedInferencePipeline
+from db import get_conn, init_db
+from helpers import mark_status, save_transcript, upsert_channel, upsert_video
+from reformatter import reformat_transcript, write_atomic
 
 log = logging.getLogger(__name__)
 
-url = "https://www.youtube.com/watch?v=CqMoQ6F_Vmo"
-
-the_channel = "https://www.youtube.com/@IXBTGames"
-
-options = {
-    "format": "bestaudio/best",
-    "outtmpl": "downloads/%(title)s.%(ext)s",
-    "postprocessors": [
-        {
-            "key": "FFmpegExtractAudio",
-            "preferredcodec": "mp3",
-            "preferredquality": "192",
-        }
-    ]
-}
+ROOT = Path(__file__).resolve().parent.parent
+CONFIG_PATH = Path(__file__).with_name("channels.toml")
 
 
-with yt_dlp.YoutubeDL(options) as ydl:
-    info = ydl.extract_info(url, download=True)
-
-mp3_path = ydl.prepare_filename(info).rsplit(".", 1)[0] + ".mp3"
-
-model = WhisperModel("large-v3-turbo", device="cuda", compute_type="float16")
-batched_model = BatchedInferencePipeline(model=model)
-
-segments, info = batched_model.transcribe(
-    mp3_path,
-    batch_size=16,
-    language="ru",
-    log_progress=True,
-    vad_filter=True
-)
+def load_config() -> dict:
+    with CONFIG_PATH.open("rb") as f:
+        return tomllib.load(f)
 
 
-transcript = " ".join(s.text.strip() for s in segments)
+def channel_language(config: dict, info: dict) -> str | None:
+    """Language from channels.toml, or None to let Whisper detect it."""
+    urls = {
+        (info.get(key) or "").lower().rstrip("/")
+        for key in ("uploader_url", "channel_url")
+    }
+    for channel in config.get("channel", []):
+        if channel["url"].lower().rstrip("/") in urls:
+            return channel.get("lang")
+    return None
 
-with open(mp3_path.replace(".mp3", ".txt"), "w", encoding="utf-8") as f:
-    f.write(transcript)
 
-article = reformat_transcript(transcript)
-with open(mp3_path.replace(".mp3", ".article.txt"), "w", encoding="utf-8") as f:
-    f.write(article)
+def fetch_info(url: str) -> dict:
+    with yt_dlp.YoutubeDL({"noplaylist": True}) as ydl:
+        return ydl.extract_info(url, download=False)
+
+
+def download_audio(url: str, data_dir: Path) -> Path:
+    # No MP3 step: Whisper resamples the audio itself.
+    options = {
+        "format": "bestaudio/best",
+        "outtmpl": str(data_dir / "%(id)s.%(ext)s"),
+        "noplaylist": True,
+    }
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(url, download=True)
+    return Path(info["requested_downloads"][0]["filepath"])
+
+
+def transcribe(audio: Path, model_name: str, language: str | None) -> tuple[str, str]:
+    """Return (text, language). Whisper's GPU memory is free again afterwards."""
+    preload_cuda_libs()
+    # Must come after the preload, and is slow, so it is not imported at the top.
+    from faster_whisper import BatchedInferencePipeline, WhisperModel
+
+    model = WhisperModel(model_name, device="cuda", compute_type="float16")
+    pipeline = BatchedInferencePipeline(model=model)
+    try:
+        segments, result = pipeline.transcribe(
+            str(audio),
+            batch_size=16,
+            language=language,
+            log_progress=True,
+            vad_filter=True,
+        )
+        # segments is a generator: the work happens in this line.
+        text = " ".join(s.text.strip() for s in segments)
+        return text, result.language
+    finally:
+        # The article model needs this memory. Without it, Ollama puts part
+        # of the model on the CPU and becomes many times slower.
+        model.model.unload_model()
+        del pipeline, model
+        gc.collect()
+
+
+def process_video(url: str, redo_article: bool = False) -> Path:
+    config = load_config()
+    settings = config["settings"]
+    data_dir = ROOT / settings["data_dir"]
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    init_db()
+    info = fetch_info(url)
+    video_id = info["id"]
+    with get_conn() as conn:
+        upsert_channel(conn, info)
+        upsert_video(conn, info)
+
+    transcript_path = data_dir / f"{video_id}.txt"
+    article_path = data_dir / f"{video_id}.article.md"
+
+    try:
+        if transcript_path.exists():
+            log.info("Transcript exists, skipping download and Whisper")
+            transcript = transcript_path.read_text(encoding="utf-8")
+        else:
+            audio = download_audio(url, data_dir)
+            transcript, language = transcribe(
+                audio, settings["model"], channel_language(config, info)
+            )
+            with get_conn() as conn:
+                save_transcript(
+                    conn, video_id, transcript, language, settings["model"]
+                )
+            write_atomic(transcript_path, transcript)
+
+        if article_path.exists() and not redo_article:
+            log.info("Article exists, skipping (use --redo-article to redo it)")
+        else:
+            article = reformat_transcript(
+                transcript,
+                title=info.get("title") or "",
+                model=settings["article_model"],
+                cache_dir=data_dir / f"{video_id}.parts",
+            )
+            write_atomic(article_path, f"# {info.get('title')}\n\n{article}\n")
+    except Exception:
+        with get_conn() as conn:
+            mark_status(conn, video_id, "failed")
+        raise
+
+    with get_conn() as conn:
+        mark_status(conn, video_id, "done")
+    return article_path
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="YouTube video -> article")
+    parser.add_argument("url")
+    parser.add_argument("--redo-article", action="store_true")
+    args = parser.parse_args()
+
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
+    )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+    path = process_video(args.url, args.redo_article)
+    log.info("Article: %s", path)
+
+
+if __name__ == "__main__":
+    main()

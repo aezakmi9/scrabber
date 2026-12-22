@@ -1,162 +1,179 @@
+"""Edit a raw transcript into an article with a local Ollama model."""
 
-import re
+import hashlib
 import logging
+import re
+import shutil
+import textwrap
+import time
+from pathlib import Path
 
-from concurrent.futures import ThreadPoolExecutor
-from ollama import chat
+import ollama
 
 log = logging.getLogger(__name__)
 
-MODEL = "qwen3:4b"
-MAX_CHARS = 6000
-NUM_CTX = 8192
-TEMPERATURE = 0.1
+# The model must obey think=False. qwen3:4b does not: it writes its reasoning
+# into the answer, which is slow and ends up in the article.
+MODEL = "gemma4:e4b"
+MAX_CHARS = 4000
+# The prompt (about 1500 tokens) plus NUM_PREDICT must fit into NUM_CTX,
+# otherwise Ollama silently drops the beginning of the text.
+NUM_CTX = 6144
+NUM_PREDICT = 2500
 TAIL_WORDS = 80
-WORKERS = 2
+# First try, then a retry with a little more randomness.
+TEMPERATURES = (0.1, 0.4)
+# Edited length / source length. Outside this range the model has summarised
+# the text or added something of its own.
+MIN_RATIO = 0.5
+MAX_RATIO = 1.4
 
 SYSTEM_PROMPT = """
 Отредактируй русскую расшифровку видео.
 
 Правила:
-- Сохрани все факты и смысл.
+- Сохрани все факты и смысл. Не сокращай и не пересказывай.
 - Исправь грамматические ошибки.
+- Расшифровка сделана автоматически: исправь неверно распознанные названия, если правильное название понятно из заголовка видео или контекста.
 - Удали слова-паразиты и лишние повторы.
 - Раздели текст на абзацы.
-- Добавь подзаголовки, если необходимо.
+- Добавь подзаголовки, если необходимо, в формате "## Подзаголовок".
 - Не добавляй новые факты.
-- Не пересказывай предыдущий контекст.
+- Не включай в ответ заголовок видео и предыдущий контекст.
 - Не добавляй вступление или заключение от себя.
 - Верни только отредактированный текст.
 """
 
 
-def chunk_transcript(
-    text: str,
-    max_chars: int = MAX_CHARS
-) -> list[str]:
+def write_atomic(path: Path, text: str) -> None:
+    """Write via a temporary file, so a crash never leaves half a file."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
 
-    sentences = re.split(r"(?<=[.!?])\s+|\n+", text)
 
+def chunk_transcript(text: str, max_chars: int = MAX_CHARS) -> list[str]:
+    """Split into chunks of at most max_chars, at sentence ends if possible."""
     chunks = []
-    current = []
-    current_length = 0
+    current = ""
 
-    for sentence in sentences:
-        sentence = sentence.strip()
-
-        if not sentence:
-            continue
-
-        # Handle unusually long sentences.
-        pieces = [
-            sentence[i:i + max_chars]
-            for i in range(0, len(sentence), max_chars)
-        ]
-
-        for piece in pieces:
-            if current_length + len(piece) + 1 > max_chars:
-                if current:
-                    chunks.append(" ".join(current))
-
-                current = []
-                current_length = 0
-
-            current.append(piece)
-            current_length += len(piece) + 1
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+        # Whisper sometimes gives very long unpunctuated runs: split at words.
+        for piece in textwrap.wrap(sentence, max_chars, break_on_hyphens=False):
+            if current and len(current) + len(piece) + 1 > max_chars:
+                chunks.append(current)
+                current = piece
+            else:
+                current = f"{current} {piece}".strip()
 
     if current:
-        chunks.append(" ".join(current))
-
+        chunks.append(current)
     return chunks
 
 
-def _reformat_chunk(job: tuple) -> str:
-    index, chunk, previous_tail = job
-
-    prompt = chunk
-
+def build_prompt(chunk: str, previous_tail: str, title: str) -> str:
+    parts = []
+    if title:
+        parts.append(f"Заголовок видео: {title}")
     if previous_tail:
-        prompt = (
-            "Предыдущий контекст "
-            "(не включай его в результат):\n"
-            f"{previous_tail}\n\n"
-            "Текст для редактирования:\n"
-            f"{chunk}"
+        parts.append(
+            f"Предыдущий контекст (не включай его в результат):\n{previous_tail}"
         )
+    parts.append(f"Текст для редактирования:\n{chunk}")
+    return "\n\n".join(parts)
 
-    response = chat(
-        model=MODEL,
-        messages=[
-            {
-                "role": "system",
-                "content": SYSTEM_PROMPT
+
+def edit_chunk(chunk: str, prompt: str, model: str, label: str) -> str | None:
+    """Return the edited chunk, or None if no attempt gave a usable result."""
+    for temperature in TEMPERATURES:
+        started = time.monotonic()
+        response = ollama.chat(
+            model=model,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            think=False,
+            keep_alive="5m",
+            options={
+                "temperature": temperature,
+                "num_ctx": NUM_CTX,
+                "num_predict": NUM_PREDICT,
             },
-            {
-                "role": "user",
-                "content": prompt
-            },
-        ],
-        think=False,
-        keep_alive="30m",
-        options={
-            "temperature": TEMPERATURE,
-            "num_ctx": NUM_CTX,
-        },
-    )
-
-    duration = response.eval_duration or 0
-    tokens = response.eval_count or 0
-
-    speed = (
-        tokens / (duration / 1e9)
-        if duration else 0
-    )
-
-    if response.done_reason == "length":
+        )
+        text = (response.message.content or "").strip()
+        ratio = len(text) / len(chunk)
+        tokens = response.eval_count or 0
+        seconds = (response.eval_duration or 0) / 1e9
+        log.info(
+            "Chunk %s: %.0f s, %d tokens, %.0f tokens/s, length ratio %.2f",
+            label,
+            time.monotonic() - started,
+            tokens,
+            tokens / seconds if seconds else 0,
+            ratio,
+        )
+        if response.done_reason != "length" and MIN_RATIO <= ratio <= MAX_RATIO:
+            return text
         log.warning(
-            "Chunk %d may be truncated", index + 1
+            "Chunk %s rejected (done_reason=%s, length ratio %.2f)",
+            label,
+            response.done_reason,
+            ratio,
         )
-
-    log.info(
-        "Chunk %d completed: %.1f tokens/sec",
-        index + 1,
-        speed
-    )
-
-    return response.message.content.strip()
+    return None
 
 
 def reformat_transcript(
     raw_transcript: str,
-    max_chars: int = MAX_CHARS
+    title: str = "",
+    model: str = MODEL,
+    cache_dir: Path | None = None,
 ) -> str:
+    """Edit the whole transcript.
 
-    if not raw_transcript or not raw_transcript.strip():
+    With cache_dir, finished chunks are kept there until the article is
+    complete, so an interrupted run continues where it stopped.
+    """
+    chunks = chunk_transcript(raw_transcript or "")
+    if not chunks:
         return ""
+    if cache_dir:
+        cache_dir.mkdir(parents=True, exist_ok=True)
 
-    chunks = chunk_transcript(
-        raw_transcript,
-        max_chars
-    )
+    sections = []
+    try:
+        # One at a time: Ollama handles a single request at once by default.
+        for index, chunk in enumerate(chunks):
+            label = f"{index + 1}/{len(chunks)}"
+            tail = " ".join(chunks[index - 1].split()[-TAIL_WORDS:]) if index else ""
+            prompt = build_prompt(chunk, tail, title)
 
-    jobs = []
+            cached = None
+            if cache_dir:
+                key = hashlib.sha256(
+                    f"{model}\0{SYSTEM_PROMPT}\0{prompt}".encode()
+                ).hexdigest()
+                cached = cache_dir / f"{key[:16]}.md"
+                if cached.exists():
+                    log.info("Chunk %s: already done", label)
+                    sections.append(cached.read_text(encoding="utf-8"))
+                    continue
 
-    for index, chunk in enumerate(chunks):
+            edited = edit_chunk(chunk, prompt, model, label)
+            if edited is None:
+                log.warning("Chunk %s: keeping the unedited text", label)
+                edited = chunk
+            elif cached:
+                write_atomic(cached, edited)
+            sections.append(edited)
+    finally:
+        # Give the GPU memory back, so Whisper can use it for the next video.
+        try:
+            ollama.generate(model=model, keep_alive=0)
+        except Exception as e:
+            log.warning("Could not unload %s: %s", model, e)
 
-        previous_tail = (
-            " ".join(
-                chunks[index - 1].split()[-TAIL_WORDS:]
-            )
-            if index > 0 else ""
-        )
-
-        jobs.append(
-            (index, chunk, previous_tail)
-        )
-
-    with ThreadPoolExecutor(max_workers=WORKERS) as executor:
-        sections = list(
-            executor.map(_reformat_chunk, jobs)
-        )
-
+    if cache_dir:
+        shutil.rmtree(cache_dir)
     return "\n\n".join(sections)

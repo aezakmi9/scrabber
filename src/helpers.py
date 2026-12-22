@@ -31,7 +31,7 @@ def upsert_video(conn, info):
             info.get("id"),
             info.get("channel_id"),
             info.get("title"),
-            info.get("url") or f"https://www.youtube.com/watch?v={info.get('id')}",
+            info.get("webpage_url") or f"https://www.youtube.com/watch?v={info.get('id')}",
             info.get("upload_date"),
             info.get("duration"),
         ),

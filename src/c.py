@@ -1,7 +1,8 @@
-import os
-import sys
 import ctypes
 import glob
+import os
+import sys
+
 
 def preload_cuda_libs():
     """Make CTranslate2 find pip-installed CUDA libs (nvidia-*-cu12)."""
@@ -44,6 +45,3 @@ def preload_cuda_libs():
                 break
             pending = still
         print(f"CUDA preload: loaded {len(loaded)}/{len(libs)} nvidia .so files")
-
-
-preload_cuda_libs()

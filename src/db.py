@@ -1,6 +1,8 @@
 import sqlite3
+from pathlib import Path
 
-DB_PATH = "youtube.db"
+# Fixed location, whatever directory the script is started from.
+DB_PATH = Path(__file__).resolve().parent.parent / "youtube.db"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS channels (
