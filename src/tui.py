@@ -3,18 +3,33 @@
     uv run src/tui.py
 """
 
+import asyncio
+
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
 from textual.coordinate import Coordinate
+from textual.screen import ModalScreen
 from textual.widgets import DataTable, Footer, Header, Input, Static, Tab, Tabs
 
 from db import get_conn, init_db
-from discover import is_hidden, is_starred, refresh_channel
+from discover import (
+    guess_language,
+    is_hidden,
+    is_starred,
+    refresh_channel,
+    search_channels,
+)
 from helpers import mark_status
-from loader import load_config, process_queue, setup_logging
+from loader import (
+    add_channel,
+    find_channel,
+    load_config,
+    process_queue,
+    setup_logging,
+)
 
 PAGE_SIZE = 50
 STATUS_LABELS = {
@@ -40,6 +55,78 @@ def format_date(date: str | None) -> str:
     return f"{date[:4]}-{date[4:6]}-{date[6:]}" if date else "?"
 
 
+def format_followers(count: int | None) -> str:
+    if count is None:
+        return "?"
+    for size, letter in ((1_000_000, "M"), (1_000, "K")):
+        if count >= size:
+            return f"{count / size:.3g}{letter}"
+    return str(count)
+
+
+class ChannelSearch(ModalScreen[dict | None]):
+    """Search YouTube for a channel. Returns the search result, or None."""
+
+    CSS = """
+    ChannelSearch { align: center middle; }
+    #dialog { width: 90%; height: 80%; border: round $accent; background: $surface; }
+    #channel-status { height: 1; padding: 0 1; }
+    """
+    BINDINGS = [Binding("escape", "dismiss", "Close")]
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog") as dialog:
+            dialog.border_title = "Add a channel"
+            yield Input(placeholder="Name, @handle or link", id="channel-query")
+            yield DataTable(cursor_type="row", zebra_stripes=True)
+            yield Static("Enter: search", id="channel-status")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.results: list[dict] = []
+        self.query_one(DataTable).add_columns(
+            "Channel", "Subscribers", "Handle", "Description"
+        )
+        self.query_one(Input).focus()
+
+    def show_status(self, text: str) -> None:
+        self.query_one("#channel-status", Static).update(Text(text))
+
+    @on(Input.Submitted)
+    def submitted(self, event: Input.Submitted) -> None:
+        if event.value.strip():
+            self.search(event.value)
+
+    # exclusive: a new search cancels the one before it.
+    @work(exclusive=True)
+    async def search(self, query: str) -> None:
+        table = self.query_one(DataTable)
+        table.clear()
+        self.show_status("Searching…")
+        try:
+            self.results = await asyncio.to_thread(search_channels, query)
+        except Exception as e:
+            self.show_status(str(e))
+            return
+        for found in self.results:
+            table.add_row(
+                Text(found["name"]),
+                Text(format_followers(found["followers"]), justify="right"),
+                Text(found["handle"]),
+                Text(found["description"]),
+            )
+        if self.results:
+            self.show_status("Enter: add the channel   Esc: close")
+            table.focus()
+        else:
+            self.show_status("Nothing found")
+
+    @on(DataTable.RowSelected)
+    def picked(self, event: DataTable.RowSelected) -> None:
+        event.stop()
+        self.dismiss(self.results[event.cursor_row])
+
+
 class VideoPicker(App[list[dict]]):
     """Returns the chosen videos, or None if the user quits."""
 
@@ -52,6 +139,7 @@ class VideoPicker(App[list[dict]]):
         Binding("space", "toggle", "Choose"),
         Binding("t", "transcribe", "Transcribe chosen"),
         Binding("slash", "search", "Search", key_display="/"),
+        Binding("a", "add_channel", "Add channel"),
         Binding("m", "more", "Older videos"),
         Binding("h", "hidden", "Show/hide filtered"),
         Binding("c", "clear", "Clear choice"),
@@ -73,7 +161,7 @@ class VideoPicker(App[list[dict]]):
     def compose(self) -> ComposeResult:
         yield Header()
         yield Tabs(
-            *(Tab(c["name"], id=f"channel-{i}") for i, c in enumerate(self.channels))
+            *(Tab(Text(c["name"]), id=f"channel-{i}") for i, c in enumerate(self.channels))
         )
         with Vertical():
             yield Input(placeholder="Search in titles", id="search")
@@ -87,6 +175,43 @@ class VideoPicker(App[list[dict]]):
         self.table.focus()
         for index in range(len(self.channels)):
             self.load_channel(index)
+        if not self.channels:
+            self.action_add_channel()
+
+    # --- adding a channel --------------------------------------------------
+
+    def action_add_channel(self) -> None:
+        self.push_screen(ChannelSearch(), self.channel_picked)
+
+    def channel_picked(self, found: dict | None) -> None:
+        if found is None:
+            return
+        known = find_channel({"channel": self.channels}, found)
+        if known:
+            index = self.channels.index(known)
+            self.notify("This channel is already in your list.")
+        else:
+            try:
+                channel = add_channel(
+                    found["name"],
+                    found["channel_url"],
+                    guess_language(found),
+                    found["handle"],
+                )
+            except (OSError, ValueError) as e:
+                self.notify(str(e), severity="error", markup=False)
+                return
+            index = len(self.channels)
+            self.channels.append(channel)
+            self.limits.append(PAGE_SIZE)
+            self.videos.append([])
+            self.query_one(Tabs).add_tab(Tab(Text(channel["name"]), id=f"channel-{index}"))
+            self.load_channel(index)
+        self.call_after_refresh(self.open_channel, index)
+
+    def open_channel(self, index: int) -> None:
+        self.query_one(Tabs).active = f"channel-{index}"
+        self.table.focus()
 
     # --- loading -----------------------------------------------------------
 
@@ -127,6 +252,8 @@ class VideoPicker(App[list[dict]]):
 
     def show_videos(self) -> None:
         """Fill the table, keeping the cursor on the same video."""
+        if not self.channels:
+            return
         previous = self.video_under_cursor()
         channel = self.channels[self.current]
         search = self.query_one("#search", Input).value.casefold()
@@ -206,12 +333,13 @@ class VideoPicker(App[list[dict]]):
         self.query_one("#search", Input).focus()
 
     def action_more(self) -> None:
-        if self.current not in self.loading_channels:
+        if self.channels and self.current not in self.loading_channels:
             self.limits[self.current] += PAGE_SIZE
             self.load_channel(self.current)
 
     def action_refresh(self) -> None:
-        self.load_channel(self.current)
+        if self.channels:
+            self.load_channel(self.current)
 
     def action_hidden(self) -> None:
         self.show_hidden = not self.show_hidden
@@ -241,12 +369,8 @@ class VideoPicker(App[list[dict]]):
 
 
 def main() -> None:
-    channels = load_config().get("channel", [])
-    if not channels:
-        raise SystemExit("Add at least one [[channel]] to src/channels.toml")
-
     init_db()
-    videos = VideoPicker(channels).run()
+    videos = VideoPicker(load_config().get("channel", [])).run()
     if not videos:
         return
 

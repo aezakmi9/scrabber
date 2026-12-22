@@ -9,6 +9,7 @@ already exists, so a failed run can simply be started again.
 
 import argparse
 import gc
+import json
 import logging
 import time
 import tomllib
@@ -31,6 +32,23 @@ DOWNLOAD_ATTEMPTS = 4
 def load_config() -> dict:
     with CONFIG_PATH.open("rb") as f:
         return tomllib.load(f)
+
+
+def add_channel(name: str, url: str, lang: str | None, handle: str = "") -> dict:
+    """Append a channel to channels.toml, keeping everything already in it."""
+    channel = {"name": name, "url": url}
+    if lang:
+        channel["lang"] = lang
+    lines = ["[[channel]]", f"# {handle}"] if handle else ["[[channel]]"]
+    # A JSON string is also a valid TOML string.
+    lines += [f"{k} = {json.dumps(v, ensure_ascii=False)}" for k, v in channel.items()]
+
+    before = CONFIG_PATH.read_text(encoding="utf-8")
+    after = before.rstrip() + "\n\n" + "\n".join(lines) + "\n"
+    if tomllib.loads(after).get("channel", [])[-1] != channel:
+        raise ValueError("could not add the channel to channels.toml")
+    write_atomic(CONFIG_PATH, after)
+    return channel
 
 
 def find_channel(config: dict, info: dict) -> dict:

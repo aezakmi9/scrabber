@@ -1,7 +1,9 @@
 """Find a channel's videos and apply the rules from channels.toml."""
 
 import logging
+import re
 from datetime import UTC, datetime
+from urllib.parse import urlencode
 
 import yt_dlp
 
@@ -36,9 +38,50 @@ def list_videos(url: str, limit: int, lang: str | None = None) -> dict:
     return info
 
 
+def videos_url(url: str) -> str:
+    """The "Videos" tab of a channel, for a link to any of its tabs."""
+    tabs = "videos|featured|streams|shorts|playlists|community|posts|about"
+    return re.sub(rf"/({tabs})?/?([?#].*)?$", "", url.strip()) + "/videos"
+
+
+def search_channels(query: str, limit: int = 20) -> list[dict]:
+    """Find channels by name, or the one channel for a link or an @handle."""
+    query = query.strip()
+    if query.startswith("@") and " " not in query:
+        query = f"https://www.youtube.com/{query}"
+    if "youtube.com/" in query:
+        found = [list_videos(videos_url(query), 1)]
+    else:
+        # This "sp" value is YouTube's own search filter "Type: Channel".
+        params = urlencode({"search_query": query, "sp": "EgIQAg=="})
+        url = f"https://www.youtube.com/results?{params}"
+        found = list_videos(url, limit)["entries"]
+    return [
+        {
+            "name": c.get("channel") or c.get("title") or c["channel_id"],
+            "handle": c.get("uploader_id") or "",
+            "channel_url": c["channel_url"],
+            "uploader_url": c.get("uploader_url"),
+            "followers": c.get("channel_follower_count"),
+            "description": " ".join((c.get("description") or "").split()),
+        }
+        for c in found
+        if c.get("channel_url")
+    ]
+
+
+def guess_language(found: dict) -> str | None:
+    """"ru" for Russian text, else None: Whisper then detects the language."""
+    text = f"{found['name']} {found['description']}".lower()
+    # The second set are letters that other Cyrillic alphabets have.
+    if re.search("[а-яё]", text) and not re.search("[іїєґўјљњћђџ]", text):
+        return "ru"
+    return None
+
+
 def refresh_channel(channel: dict, limit: int) -> list[dict]:
     """Store the newest `limit` videos and return all known ones, newest first."""
-    url = channel["url"].rstrip("/").removesuffix("/videos") + "/videos"
+    url = videos_url(channel["url"])
     info = list_videos(url, limit)
     titles = {}
     if channel.get("lang"):
