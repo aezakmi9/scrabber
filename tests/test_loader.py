@@ -13,12 +13,13 @@ def pipeline(project, channel, monkeypatch):
     audio = project / "data" / "vid1.webm"
     calls = {}
 
-    def download(url, data_dir, remove_segments):
+    def download(url, data_dir, remove_segments, progress):
+        progress("Downloading", 0.5)
         calls["removed"] = remove_segments
         audio.write_bytes(b"audio")
         return audio
 
-    def transcribe(path, model, language, names):
+    def transcribe(path, model, language, names, progress):
         calls["whisper"] = (language, names)
         return "текст", "ru"
 
@@ -97,14 +98,27 @@ def test_transcript_is_reused_after_the_article_fails(pipeline, monkeypatch):
 def test_queue_continues_after_a_failure(monkeypatch):
     seen = []
 
-    def process(url):
+    def process(url, progress):
         seen.append(url)
         if url == "bad":
             fail()
 
     monkeypatch.setattr(loader, "process_video", process)
-    loader.process_queue([{"url": u, "title": u} for u in ("bad", "good")])
+    reports = []
+    videos = [{"url": u, "title": u} for u in ("bad", "good")]
+    loader.process_queue(videos, lambda *report: reports.append(report))
     assert seen == ["bad", "good"]
+    assert reports == [(0, "Failed: broken", None), (1, "Done", 1)]
+
+
+def test_stopping_is_not_a_failure(pipeline):
+    def stop(index, stage, fraction):
+        if stage == "Downloading":
+            raise loader.Stopped
+
+    with pytest.raises(loader.Stopped):
+        loader.process_queue([{"url": URL, "title": "a"}] * 2, stop)
+    assert status() == "pending"
 
 
 def test_unknown_channel_has_no_settings(channel):

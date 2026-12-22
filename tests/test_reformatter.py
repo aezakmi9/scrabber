@@ -41,6 +41,13 @@ def test_empty_transcript_does_not_call_the_model(fake_ollama, text):
     assert fake_ollama.calls == []
 
 
+def test_progress(fake_ollama):
+    seen = []
+    reformatter.reformat_transcript(TEXT, progress=seen.append)
+    total = len(reformatter.chunk_transcript(TEXT))
+    assert seen == [i / total for i in range(total)]
+
+
 def test_prompt_contains_title_and_names(fake_ollama):
     reformatter.reformat_transcript("Текст.", title="Заголовок", names=["Diablo"])
     prompt = fake_ollama.calls[0]["messages"][1]["content"]

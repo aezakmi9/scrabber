@@ -1,4 +1,6 @@
 import asyncio
+import threading
+import time
 
 import pytest
 
@@ -38,7 +40,6 @@ def run(app, *keys, check=None):
                 check(app)
 
     asyncio.run(scenario())
-    return app.return_value
 
 
 def statuses():
@@ -46,14 +47,77 @@ def statuses():
         return dict(tuple(r) for r in conn.execute("SELECT video_id, status FROM videos"))
 
 
-def test_choose_and_transcribe(picker):
-    videos = run(picker(), "space", "down", "enter", "t")
-    assert [v["video_id"] for v in videos] == ["a", "b"]
-    assert statuses() == {"a": "selected", "b": "selected", "short": "pending"}
+def finish(video_id):
+    with get_conn() as conn:
+        mark_status(conn, video_id, "done")
+
+
+def test_choose_and_transcribe(picker, monkeypatch):
+    seen = []
+
+    def process_queue(videos, report):
+        seen.extend(v["video_id"] for v in videos)
+        assert statuses() == {"a": "selected", "b": "selected", "short": "pending"}
+        report(0, "Transcribing", 0.5)
+        finish("a")
+        report(0, "Done", 1)
+        report(1, "Failed: broken", None)
+
+    monkeypatch.setattr(tui, "process_queue", process_queue)
+    app = picker()
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.press("space", "down", "enter", "t")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            screen = app.screen
+            assert screen.stages == ["Done", "Failed: broken"]
+            assert screen.finished
+            await pilot.press("escape")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert not isinstance(app.screen, tui.QueueScreen)
+            assert list(app.chosen) == ["b"]  # still to do, so ticked again
+
+    asyncio.run(scenario())
+    assert seen == ["a", "b"]
+
+
+@pytest.mark.parametrize("key", ["s", "q"])
+def test_stop_or_quit_while_working(picker, monkeypatch, key):
+    ended = threading.Event()
+
+    def process_queue(videos, report):
+        try:
+            for _ in range(1000):
+                report(0, "Transcribing", 0.5)
+                time.sleep(0.01)
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(tui, "process_queue", process_queue)
+    app = picker()
+
+    async def scenario():
+        async with app.run_test() as pilot:
+            await app.workers.wait_for_complete()
+            await pilot.press("space", "t")
+            await pilot.pause(0.1)
+            await pilot.press("escape")  # only works when finished
+            assert isinstance(app.screen, tui.QueueScreen)
+            await pilot.press(key)
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert app.is_running == (key == "s")
+
+    asyncio.run(scenario())
+    assert ended.is_set()
 
 
 def test_quit_changes_nothing(picker):
-    assert run(picker(), "space", "q") is None
+    run(picker(), "space", "q")
     assert set(statuses().values()) == {"pending"}
 
 

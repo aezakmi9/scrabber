@@ -10,7 +10,7 @@ def project(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", tmp_path / "test.db")
     monkeypatch.setattr(loader, "ROOT", tmp_path)
     config = tmp_path / "channels.toml"
-    config.write_text('[settings]\nmodel = "x"  # a comment\n', encoding="utf-8")
+    config.write_text('[settings]\ndata_dir = "data"  # a comment\n', encoding="utf-8")
     monkeypatch.setattr(loader, "CONFIG_PATH", config)
     db.init_db()
     return tmp_path
