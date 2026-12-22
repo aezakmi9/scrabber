@@ -60,6 +60,7 @@ def test_search_by_name_handle_or_link(monkeypatch, query, url):
     ("titles", "language"),
     [
         (["Обзор GTA 6", "Самая ожидаемая игра"], "ru"),
+        (["Анонс Tainted Grail: A King Foretold, Star Wars: KOTOR без ИИ"], "ru"),
         (["Why does everything run on Linux?"], None),
         (["Найкращі ігри року", "Що відомо про новинки"], None),
         ([], None),

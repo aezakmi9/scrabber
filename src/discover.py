@@ -75,12 +75,11 @@ def search_channels(query: str, limit: int = 20) -> list[dict]:
 
 def guess_language(titles: list[str]) -> str | None:
     """"ru" for mostly Russian titles, else None: Whisper detects the language."""
-    text = " ".join(titles).lower()
-    russian = len(re.findall("[а-яё]", text))
+    # Count titles, not letters: Russian titles can be full of English names.
+    russian = [t for t in titles if re.search("[а-яё]{3}", t.lower())]
     # Letters that Ukrainian, Belarusian, Serbian and Macedonian have.
-    other_cyrillic = len(re.findall("[іїєґўјљњћђџ]", text))
-    latin = len(re.findall("[a-z]", text))
-    return "ru" if russian > latin and other_cyrillic < russian / 100 else None
+    other = [t for t in titles if re.search("[іїєґўјљњћђџ]", t.lower())]
+    return "ru" if len(russian) > len(titles) / 2 and len(other) <= 1 else None
 
 
 def add_original_details(found: dict) -> dict:
